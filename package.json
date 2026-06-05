@@ -1,0 +1,65 @@
+{
+  "name": "@upcompass/auto-updater",
+  "version": "0.0.1-test-3",
+  "description": "Host-aware self-updater for Node.js CLIs and other self-updating programs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/upcompass/auto-updater.git"
+  },
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/upcompass/auto-updater",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "node ./node_modules/tsup/dist/cli-default.js src/index.ts --clean --dts --format cjs --out-dir dist --platform node --sourcemap --target node18",
+    "build:watch": "node ./node_modules/tsup/dist/cli-default.js src/index.ts --dts --format cjs --out-dir dist --platform node --sourcemap --target node18 --watch",
+    "debug": "node --inspect-brk ./dist/index.js",
+    "lint": "node ./node_modules/eslint/bin/eslint.js .",
+    "lint:fix": "npm run lint -- --fix",
+    "prepublishOnly": "npm run lint && npm run typecheck && npm run build",
+    "pretest": "npm run typecheck && npm run build",
+    "prepare": "node ./scripts/prepare.js",
+    "smoke:test-local": "node ./scripts/smoke-test-local.js",
+    "start": "node ./dist/index.js --test --hello -- world",
+    "test": "node ./node_modules/jest/bin/jest.js --runInBand",
+    "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
+  },
+  "jest": {
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/__tests__/helpers/"
+    ],
+    "testEnvironment": "node"
+  },
+  "lint-staged": {
+    "*.{js,ts}": [
+      "node ./node_modules/eslint/bin/eslint.js --fix",
+      "node ./node_modules/prettier/bin/prettier.cjs --no-semi --single-quote --write"
+    ]
+  },
+  "dependencies": {
+    "semver": "7.8.1",
+    "update-notifier": "7.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.4",
+    "@types/node": "25.9.1",
+    "eslint": "9.39.4",
+    "globals": "17.6.0",
+    "husky": "9.1.7",
+    "jest": "30.4.2",
+    "typescript-eslint": "8.60.1",
+    "lint-staged": "16.2.6",
+    "prettier": "3.8.3",
+    "tsup": "8.5.1",
+    "typescript": "6.0.3"
+  }
+}

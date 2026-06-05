@@ -1,0 +1,14 @@
+{
+  "name": "example-self-updating-cli",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "example-self-updating-cli": "./index.js"
+  },
+  "scripts": {
+    "start": "node ./index.js"
+  },
+  "dependencies": {
+    "@upcompass/auto-updater": "file:../.."
+  }
+}
