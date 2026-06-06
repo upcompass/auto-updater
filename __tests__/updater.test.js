@@ -1,6 +1,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const rootPackage = require('../package.json')
 
 const { loadUpdater } = require('./helpers/load-updater')
 
@@ -22,6 +23,330 @@ describe('Updater', () => {
     expect(readPackage(packagePath)).toEqual({
       name: 'acme-cli',
       version: '1.2.3',
+    })
+  })
+
+  it('auto-detects the importing package when createUpdater is called without pkg', () => {
+    const nextVersion = '0.0.2'
+    const { createUpdater, execFileSyncMock, updateNotifierMock } = loadUpdater(
+      {
+        npmViewBody: JSON.stringify({
+          'dist-tags': {
+            latest: nextVersion,
+          },
+          time: {
+            [rootPackage.version]: '2026-05-01T00:00:00.000Z',
+            [nextVersion]: '2026-05-02T00:00:00.000Z',
+          },
+          versions: [rootPackage.version, nextVersion],
+        }),
+      },
+    )
+    const updater = createUpdater()
+
+    return updater.check().then((result) => {
+      expect(execFileSyncMock).toHaveBeenCalledWith(
+        'npm',
+        [
+          'view',
+          '--json',
+          '--registry=https://registry.npmjs.org/',
+          rootPackage.name,
+          'versions',
+          'time',
+          'dist-tags',
+        ],
+        expect.objectContaining({
+          cwd: path.resolve(__dirname, '..'),
+        }),
+      )
+      expect(updateNotifierMock).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        ageMs: expect.any(Number),
+        current: rootPackage.version,
+        latest: nextVersion,
+        name: rootPackage.name,
+        publishedAt: '2026-05-02T00:00:00.000Z',
+        type: 'patch',
+      })
+    })
+  })
+
+  it('applies the default release-age gate to zero-config updaters', () => {
+    const realDateNow = Date.now
+    const currentTime = new Date('2026-05-10T00:00:00.000Z').getTime()
+    const nextVersion = '0.0.2'
+    const { createUpdater, execFileMock, updateNotifierMock } = loadUpdater({
+      npmViewBody: JSON.stringify({
+        'dist-tags': {
+          latest: nextVersion,
+        },
+        time: {
+          [rootPackage.version]: '2026-05-01T00:00:00.000Z',
+          [nextVersion]: '2026-05-09T00:00:00.000Z',
+        },
+        versions: [rootPackage.version, nextVersion],
+      }),
+    })
+    const updater = createUpdater()
+
+    Date.now = jest.fn(() => currentTime)
+
+    return updater.run().then(
+      (result) => {
+        expect(execFileMock).not.toHaveBeenCalled()
+        expect(updateNotifierMock).not.toHaveBeenCalled()
+        expect(result).toEqual({
+          installed: false,
+        })
+        Date.now = realDateNow
+      },
+      (error) => {
+        Date.now = realDateNow
+        throw error
+      },
+    )
+  })
+
+  it('preserves the default release-age gate when minimumReleaseAgeMs is undefined', () => {
+    const realDateNow = Date.now
+    const currentTime = new Date('2026-05-10T00:00:00.000Z').getTime()
+    const nextVersion = '0.0.2'
+    const { createUpdater, execFileMock, updateNotifierMock } = loadUpdater({
+      npmViewBody: JSON.stringify({
+        'dist-tags': {
+          latest: nextVersion,
+        },
+        time: {
+          [rootPackage.version]: '2026-05-01T00:00:00.000Z',
+          [nextVersion]: '2026-05-09T00:00:00.000Z',
+        },
+        versions: [rootPackage.version, nextVersion],
+      }),
+    })
+    const updater = createUpdater({
+      minimumReleaseAgeMs: undefined,
+    })
+
+    Date.now = jest.fn(() => currentTime)
+
+    return updater.run().then(
+      (result) => {
+        expect(execFileMock).not.toHaveBeenCalled()
+        expect(updateNotifierMock).not.toHaveBeenCalled()
+        expect(result).toEqual({
+          installed: false,
+        })
+        Date.now = realDateNow
+      },
+      (error) => {
+        Date.now = realDateNow
+        throw error
+      },
+    )
+  })
+
+  it('lets callers disable the default release-age gate', () => {
+    const realDateNow = Date.now
+    const currentTime = new Date('2026-05-10T00:00:00.000Z').getTime()
+    const nextVersion = '0.0.2'
+    const { createUpdater, updateNotifierMock } = loadUpdater({
+      npmViewBody: JSON.stringify({
+        'dist-tags': {
+          latest: nextVersion,
+        },
+        time: {
+          [rootPackage.version]: '2026-05-01T00:00:00.000Z',
+          [nextVersion]: '2026-05-09T00:00:00.000Z',
+        },
+        versions: [rootPackage.version, nextVersion],
+      }),
+    })
+    const updater = createUpdater({
+      minimumReleaseAgeMs: 0,
+    })
+
+    Date.now = jest.fn(() => currentTime)
+
+    return updater.check().then(
+      (result) => {
+        expect(updateNotifierMock).not.toHaveBeenCalled()
+        expect(result).toEqual({
+          ageMs: 24 * 60 * 60 * 1000,
+          current: rootPackage.version,
+          latest: nextVersion,
+          name: rootPackage.name,
+          publishedAt: '2026-05-09T00:00:00.000Z',
+          type: 'patch',
+        })
+        Date.now = realDateNow
+      },
+      (error) => {
+        Date.now = realDateNow
+        throw error
+      },
+    )
+  })
+
+  it('lets callers pin auto-detection to an explicit packageFile', () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'auto-updater-workspace-'),
+    )
+    const packageDir = path.join(tempDir, 'packages', 'cli')
+    const packageFile = path.join(packageDir, 'package.json')
+
+    fs.mkdirSync(packageDir, { recursive: true })
+    fs.writeFileSync(
+      packageFile,
+      JSON.stringify({
+        name: '@acme/cli',
+        version: '3.0.0',
+      }),
+    )
+
+    const { execFileSyncMock, updateNotifierMock, updater } = loadUpdater({
+      npmViewBody: JSON.stringify({
+        'dist-tags': {
+          latest: '3.1.0',
+        },
+        time: {
+          '3.0.0': '2026-05-01T00:00:00.000Z',
+          '3.1.0': '2026-05-02T00:00:00.000Z',
+        },
+        versions: ['3.0.0', '3.1.0'],
+      }),
+    })
+    const monorepoUpdater = updater.extend({ packageFile })
+
+    return monorepoUpdater.check().then((result) => {
+      expect(execFileSyncMock).toHaveBeenCalledWith(
+        'npm',
+        [
+          'view',
+          '--json',
+          '--registry=https://registry.npmjs.org/',
+          '@acme/cli',
+          'versions',
+          'time',
+          'dist-tags',
+        ],
+        expect.objectContaining({
+          cwd: packageDir,
+        }),
+      )
+      expect(updateNotifierMock).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        ageMs: expect.any(Number),
+        current: '3.0.0',
+        latest: '3.1.0',
+        name: '@acme/cli',
+        publishedAt: '2026-05-02T00:00:00.000Z',
+        type: 'minor',
+      })
+    })
+  })
+
+  it('lets callers supply a custom packageResolver', () => {
+    const { createUpdater, execFileSyncMock, updateNotifierMock } = loadUpdater(
+      {
+        npmViewBody: JSON.stringify({
+          'dist-tags': {
+            latest: '4.1.0',
+          },
+          time: {
+            '4.0.0': '2026-05-01T00:00:00.000Z',
+            '4.1.0': '2026-05-02T00:00:00.000Z',
+          },
+          versions: ['4.0.0', '4.1.0'],
+        }),
+      },
+    )
+    const updater = createUpdater({
+      minimumReleaseAgeMs: 0,
+      packageResolver() {
+        return {
+          cwd: '/tmp/custom-resolver-app',
+          pkg: {
+            name: '@acme/custom-resolver-cli',
+            version: '4.0.0',
+          },
+        }
+      },
+    })
+
+    return updater.check().then((result) => {
+      expect(execFileSyncMock).toHaveBeenCalledWith(
+        'npm',
+        [
+          'view',
+          '--json',
+          '--registry=https://registry.npmjs.org/',
+          '@acme/custom-resolver-cli',
+          'versions',
+          'time',
+          'dist-tags',
+        ],
+        expect.objectContaining({
+          cwd: '/tmp/custom-resolver-app',
+        }),
+      )
+      expect(updateNotifierMock).not.toHaveBeenCalled()
+      expect(result).toEqual({
+        ageMs: expect.any(Number),
+        current: '4.0.0',
+        latest: '4.1.0',
+        name: '@acme/custom-resolver-cli',
+        publishedAt: '2026-05-02T00:00:00.000Z',
+        type: 'minor',
+      })
+    })
+  })
+
+  it('lets callers extend the zero-config updater defaults', () => {
+    const nextVersion = '0.0.2'
+    const { execFileMock, execMock, updater } = loadUpdater({
+      npmViewBody: JSON.stringify({
+        'dist-tags': {
+          latest: nextVersion,
+        },
+        time: {
+          [rootPackage.version]: '2026-05-01T00:00:00.000Z',
+          [nextVersion]: '2026-05-02T00:00:00.000Z',
+        },
+        versions: [rootPackage.version, nextVersion],
+      }),
+      stdout: 'installed',
+    })
+    const configuredUpdater = updater.extend({
+      autoInstall: true,
+      cwd: '/tmp/auto-updater-app',
+      minimumReleaseAgeMs: 0,
+    })
+
+    return configuredUpdater.run().then((result) => {
+      expect(execMock).not.toHaveBeenCalled()
+      expect(execFileMock).toHaveBeenCalledWith(
+        'npm',
+        ['install', '-g', `${rootPackage.name}@${nextVersion}`],
+        {
+          cwd: '/tmp/auto-updater-app',
+        },
+        expect.any(Function),
+      )
+      expect(result).toEqual({
+        command: `npm install -g ${rootPackage.name}@${nextVersion}`,
+        installed: true,
+        stderr: '',
+        stdout: 'installed',
+        update: {
+          ageMs: expect.any(Number),
+          current: rootPackage.version,
+          latest: nextVersion,
+          name: rootPackage.name,
+          publishedAt: '2026-05-02T00:00:00.000Z',
+          type: 'patch',
+        },
+      })
     })
   })
 
@@ -222,6 +547,83 @@ describe('Updater', () => {
       })
   })
 
+  it('installs the originally checked version when the npm tag changes before install', () => {
+    let tagReads = 0
+    const { Updater, execFileMock, execMock } = loadUpdater({
+      execFileSyncImplementation(file, args) {
+        if (args[0] === 'config' && args[1] === 'get') {
+          const key = args[2]
+
+          if (key === 'registry') {
+            return 'https://registry.npmjs.org/\n'
+          }
+
+          if (key === 'tag') {
+            tagReads += 1
+            return tagReads === 1 ? 'next\n' : 'latest\n'
+          }
+
+          return 'undefined\n'
+        }
+
+        if (args[0] === 'view') {
+          return JSON.stringify({
+            'dist-tags': {
+              latest: '1.0.0',
+              next: '1.1.0',
+            },
+            time: {
+              '1.0.0': '2026-05-01T00:00:00.000Z',
+              '1.1.0': '2026-05-02T00:00:00.000Z',
+            },
+            versions: ['1.0.0', '1.1.0'],
+          })
+        }
+
+        return ''
+      },
+      stdout: 'installed',
+    })
+    const updater = new Updater({
+      cwd: '/tmp/acme-cli',
+      pkg: {
+        name: 'acme-cli',
+        version: '1.0.0',
+      },
+    })
+
+    return updater
+      .check()
+      .then((update) => {
+        expect(update).toEqual({
+          ageMs: expect.any(Number),
+          current: '1.0.0',
+          latest: '1.1.0',
+          name: 'acme-cli',
+          publishedAt: '2026-05-02T00:00:00.000Z',
+          type: 'minor',
+        })
+
+        return updater.install(update)
+      })
+      .then((result) => {
+        expect(execMock).not.toHaveBeenCalled()
+        expect(execFileMock).toHaveBeenCalledWith(
+          'npm',
+          ['install', '-g', 'acme-cli@1.1.0'],
+          {
+            cwd: '/tmp/acme-cli',
+          },
+          expect.any(Function),
+        )
+        expect(result).toEqual({
+          command: 'npm install -g acme-cli@1.1.0',
+          stderr: '',
+          stdout: 'installed',
+        })
+      })
+  })
+
   it('executes default installs without shell interpretation when registry values contain shell metacharacters', () => {
     const hostileRegistry = 'https://registry.acme.test/;echo injected'
     const { Updater, execFileMock, execMock } = loadUpdater({
@@ -249,14 +651,14 @@ describe('Updater', () => {
       expect(execMock).not.toHaveBeenCalled()
       expect(execFileMock).toHaveBeenCalledWith(
         'npm',
-        ['install', '-g', `--registry=${hostileRegistry}`, 'acme-cli@latest'],
+        ['install', '-g', `--registry=${hostileRegistry}`, 'acme-cli@1.1.0'],
         {
           cwd: '/tmp/acme-cli',
         },
         expect.any(Function),
       )
       expect(result.command).toBe(
-        `npm install -g "--registry=${hostileRegistry}" acme-cli@latest`,
+        `npm install -g "--registry=${hostileRegistry}" acme-cli@1.1.0`,
       )
     })
   })
@@ -294,6 +696,85 @@ describe('Updater', () => {
       expect(result.command).toBe(
         'pnpm add -g acme-cli@latest "&&" echo injected',
       )
+    })
+  })
+
+  it('preserves quoted Windows executable paths in string install commands', () => {
+    const { Updater, execFileMock, execMock } = loadUpdater({
+      stdout: 'installed',
+      update: {
+        current: '1.0.0',
+        latest: '1.1.0',
+        name: 'acme-cli',
+        type: 'minor',
+      },
+    })
+    const updater = new Updater({
+      autoInstall: true,
+      cwd: '/tmp/acme-cli',
+      installCommand:
+        '"C:\\Program Files\\nodejs\\npm.cmd" install -g acme-cli@latest',
+      pkg: {
+        name: 'acme-cli',
+        version: '1.0.0',
+      },
+    })
+
+    return updater.run().then((result) => {
+      expect(execMock).not.toHaveBeenCalled()
+      expect(execFileMock).toHaveBeenCalledWith(
+        'C:\\Program Files\\nodejs\\npm.cmd',
+        ['install', '-g', 'acme-cli@latest'],
+        {
+          cwd: '/tmp/acme-cli',
+        },
+        expect.any(Function),
+      )
+      expect(result.command).toBe(
+        '"C:\\Program Files\\nodejs\\npm.cmd" install -g acme-cli@latest',
+      )
+    })
+  })
+
+  it('preserves unquoted Windows executable paths in string install commands', () => {
+    const update = {
+      current: '1.0.0',
+      latest: '1.1.0',
+      name: 'acme-cli',
+      type: 'minor',
+    }
+    const { Updater, execFileMock, execMock } = loadUpdater({
+      stdout: 'installed',
+      update,
+    })
+    const updater = new Updater({
+      autoInstall: true,
+      cwd: '/tmp/acme-cli',
+      installCommand: 'C:\\tools\\npm.cmd install -g acme-cli@latest',
+      minimumReleaseAgeMs: 0,
+      pkg: {
+        name: 'acme-cli',
+        version: '1.0.0',
+      },
+    })
+
+    return updater.run().then((result) => {
+      expect(execMock).not.toHaveBeenCalled()
+      expect(execFileMock).toHaveBeenCalledWith(
+        'C:\\tools\\npm.cmd',
+        ['install', '-g', 'acme-cli@latest'],
+        {
+          cwd: '/tmp/acme-cli',
+        },
+        expect.any(Function),
+      )
+      expect(result).toEqual({
+        command: 'C:\\tools\\npm.cmd install -g acme-cli@latest',
+        installed: true,
+        stderr: '',
+        stdout: 'installed',
+        update,
+      })
     })
   })
 
@@ -412,14 +893,14 @@ describe('Updater', () => {
 
     return updater.run().then((result) => {
       expect(result).toEqual({
-        command: 'npm install -g acme-cli@latest',
+        command: 'npm install -g acme-cli@1.1.0',
         installed: false,
         update,
       })
       expect(execMock).not.toHaveBeenCalled()
       expect(execFileMock).not.toHaveBeenCalled()
       expect(logger.log).toHaveBeenCalledWith(
-        'acme-cli 1.0.0 -> 1.1.0. Run "npm install -g acme-cli@latest" to update.',
+        'acme-cli 1.0.0 -> 1.1.0. Run "npm install -g acme-cli@1.1.0" to update.',
       )
     })
   })
@@ -446,7 +927,7 @@ describe('Updater', () => {
 
     return updater.run().then((result) => {
       expect(result).toEqual({
-        command: 'npm install -g acme-cli@latest',
+        command: 'npm install -g acme-cli@1.1.0',
         installed: false,
         update,
       })
@@ -480,14 +961,14 @@ describe('Updater', () => {
     return updater.run().then((result) => {
       expect(execFileMock).toHaveBeenCalledWith(
         'npm',
-        ['install', '-g', 'acme-cli@latest'],
+        ['install', '-g', 'acme-cli@2.0.0'],
         {
           cwd: '/tmp/acme-cli',
         },
         expect.any(Function),
       )
       expect(result).toEqual({
-        command: 'npm install -g acme-cli@latest',
+        command: 'npm install -g acme-cli@2.0.0',
         installed: true,
         stderr: 'warning',
         stdout: 'installed',
@@ -529,7 +1010,7 @@ describe('Updater', () => {
         expect(error).toBe(installError)
         expect(installErrorListener).toHaveBeenCalledWith(
           expect.objectContaining({
-            command: 'npm install -g acme-cli@latest',
+            command: 'npm install -g acme-cli@1.1.0',
             cwd: '/tmp/acme-cli',
             error: installError,
             stderr: 'EACCES',
@@ -735,7 +1216,7 @@ describe('Updater', () => {
             'install',
             '-g',
             '--before=2026-05-30T00:00:00.000Z',
-            'acme-cli@latest',
+            'acme-cli@1.1.0',
           ],
           {
             cwd: '/tmp/acme-cli',
@@ -744,7 +1225,7 @@ describe('Updater', () => {
         )
         expect(result).toEqual({
           command:
-            'npm install -g --before=2026-05-30T00:00:00.000Z acme-cli@latest',
+            'npm install -g --before=2026-05-30T00:00:00.000Z acme-cli@1.1.0',
           installed: true,
           stderr: '',
           stdout: 'installed',
@@ -799,7 +1280,7 @@ describe('Updater', () => {
       (result) => {
         expect(result).toEqual({
           command:
-            'npm install -g --before=2026-05-28T00:00:00.000Z acme-cli@latest',
+            'npm install -g --before=2026-05-28T00:00:00.000Z acme-cli@1.1.0',
           installed: false,
           update: {
             ageMs: 4 * 24 * 60 * 60 * 1000,
@@ -819,7 +1300,7 @@ describe('Updater', () => {
     )
   })
 
-  it('uses the configured npm tag for update checks and install commands', () => {
+  it('uses the configured npm tag to resolve and pin the install version', () => {
     const { Updater, execFileMock, execMock, updateNotifierMock } = loadUpdater(
       {
         npmConfig: {
@@ -853,14 +1334,14 @@ describe('Updater', () => {
       expect(execMock).not.toHaveBeenCalled()
       expect(execFileMock).toHaveBeenCalledWith(
         'npm',
-        ['install', '-g', 'acme-cli@next'],
+        ['install', '-g', 'acme-cli@1.1.0'],
         {
           cwd: '/tmp/acme-cli',
         },
         expect.any(Function),
       )
       expect(result).toEqual({
-        command: 'npm install -g acme-cli@next',
+        command: 'npm install -g acme-cli@1.1.0',
         installed: true,
         stderr: '',
         stdout: 'installed',
@@ -913,7 +1394,7 @@ describe('Updater', () => {
           'install',
           '-g',
           '--registry=https://registry.acme.test/',
-          'acme-cli@latest',
+          'acme-cli@1.1.0',
         ],
         {
           cwd: '/tmp/acme-cli',
@@ -922,7 +1403,7 @@ describe('Updater', () => {
       )
       expect(result).toEqual({
         command:
-          'npm install -g --registry=https://registry.acme.test/ acme-cli@latest',
+          'npm install -g --registry=https://registry.acme.test/ acme-cli@1.1.0',
         installed: true,
         stderr: '',
         stdout: 'installed',

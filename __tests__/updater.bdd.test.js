@@ -45,11 +45,11 @@ describe('BDD scenarios for self-updating CLIs', () => {
     })
 
     return updater.run().then((result) => {
-      expect(result.command).toBe('npm install -g acme-cli@latest')
+      expect(result.command).toBe('npm install -g acme-cli@1.3.0')
       expect(result.installed).toBe(false)
       expect(result.update).toEqual(update)
       expect(logger.log).toHaveBeenCalledWith(
-        'acme-cli 1.0.0 -> 1.3.0. Run "npm install -g acme-cli@latest" to update.',
+        'acme-cli 1.0.0 -> 1.3.0. Run "npm install -g acme-cli@1.3.0" to update.',
       )
     })
   })
@@ -170,7 +170,7 @@ describe('BDD scenarios for self-updating CLIs', () => {
       (result) => {
         expect(result).toEqual({
           command:
-            'npm install -g --before=2026-05-30T00:00:00.000Z acme-cli@latest',
+            'npm install -g --before=2026-05-30T00:00:00.000Z acme-cli@1.2.0',
           installed: false,
           update: {
             ageMs: 6 * 24 * 60 * 60 * 1000,
