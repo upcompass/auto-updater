@@ -11,6 +11,7 @@
   "license": "MIT",
   "files": [
     "dist",
+    "npm-shrinkwrap.json",
     "README.md",
     "LICENSE"
   ],
@@ -24,7 +25,10 @@
     "debug": "node --inspect-brk ./dist/index.js",
     "lint": "node ./node_modules/eslint/bin/eslint.js .",
     "lint:fix": "npm run lint -- --fix",
-    "prepublishOnly": "npm run lint && npm run typecheck && npm run build",
+    "prepublishOnly": "npm run publish:prepare",
+    "publish:dry-run": "npm publish --dry-run",
+    "publish:package": "npm publish",
+    "publish:prepare": "node ./scripts/publish-prepare.js",
     "pretest": "npm run typecheck && npm run build",
     "prepare": "node ./scripts/prepare.js",
     "smoke:test-local": "node ./scripts/smoke-test-local.js",

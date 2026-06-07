@@ -278,3 +278,9 @@ Set `SMOKE_TEST_KEEP_TEMP=1` if you want to keep the temporary files for debuggi
 - `npm run build:watch` rebuilds on change during local development
 - `npm run typecheck` runs TypeScript in no-emit mode
 - `npm run lint` checks the TypeScript source plus the repo's JavaScript scripts and tests
+
+## Publishing
+
+- `npm run publish:prepare` runs the release checks and refreshes `npm-shrinkwrap.json`
+- `npm run publish:dry-run` exercises the actual npm publish lifecycle without uploading anything
+- `npm run publish:package` publishes the package and automatically refreshes shrinkwrap through `prepublishOnly`
