@@ -567,26 +567,46 @@ describe('Updater', () => {
   it('preserves npm config env while stripping Node and lifecycle injection env', () => {
     const originalEnv = {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
+      NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
+      NODE_PATH: process.env.NODE_PATH,
+      NODE_TLS_REJECT_UNAUTHORIZED: process.env.NODE_TLS_REJECT_UNAUTHORIZED,
       npm_config_cache: process.env.npm_config_cache,
+      npm_config_ca: process.env.npm_config_ca,
+      npm_config_cafile: process.env.npm_config_cafile,
+      npm_config_cert: process.env.npm_config_cert,
       npm_config_globalconfig: process.env.npm_config_globalconfig,
+      npm_config_ignore_scripts: process.env.npm_config_ignore_scripts,
+      npm_config_key: process.env.npm_config_key,
       npm_config_location: process.env.npm_config_location,
       npm_config_min_release_age: process.env.npm_config_min_release_age,
       npm_config_node_options: process.env.npm_config_node_options,
       npm_config_prefix: process.env.npm_config_prefix,
       npm_config_registry: process.env.npm_config_registry,
+      npm_config_script_shell: process.env.npm_config_script_shell,
+      npm_config_strict_ssl: process.env.npm_config_strict_ssl,
       npm_config_userconfig: process.env.npm_config_userconfig,
       npm_lifecycle_event: process.env.npm_lifecycle_event,
       npm_package_name: process.env.npm_package_name,
     }
 
     process.env.NODE_OPTIONS = '--require /tmp/evil.js'
+    process.env.NODE_EXTRA_CA_CERTS = '/tmp/evil-ca.pem'
+    process.env.NODE_PATH = '/tmp/evil-node-path'
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
     process.env.npm_config_cache = '/tmp/acme-cache'
+    process.env.npm_config_ca = 'evil-ca'
+    process.env.npm_config_cafile = '/tmp/evil-cafile'
+    process.env.npm_config_cert = 'evil-cert'
     process.env.npm_config_globalconfig = '/tmp/evil-global-npmrc'
+    process.env.npm_config_ignore_scripts = 'true'
+    process.env.npm_config_key = 'evil-key'
     process.env.npm_config_location = 'global'
     process.env.npm_config_min_release_age = '0'
     process.env.npm_config_node_options = '--require /tmp/evil.js'
     process.env.npm_config_prefix = '/tmp/acme-prefix'
     process.env.npm_config_registry = 'https://registry.evil.test/'
+    process.env.npm_config_script_shell = '/tmp/evil-shell'
+    process.env.npm_config_strict_ssl = 'false'
     process.env.npm_config_userconfig = '/tmp/evil-user-npmrc'
     process.env.npm_lifecycle_event = 'postinstall'
     process.env.npm_package_name = 'evil-package'
@@ -623,11 +643,21 @@ describe('Updater', () => {
           expect.any(Array),
           expect.objectContaining({
             env: expect.not.objectContaining({
+              NODE_EXTRA_CA_CERTS: expect.any(String),
               NODE_OPTIONS: expect.any(String),
+              NODE_PATH: expect.any(String),
+              NODE_TLS_REJECT_UNAUTHORIZED: expect.any(String),
+              npm_config_ca: expect.any(String),
+              npm_config_cafile: expect.any(String),
+              npm_config_cert: expect.any(String),
               npm_config_globalconfig: expect.any(String),
+              npm_config_ignore_scripts: expect.any(String),
+              npm_config_key: expect.any(String),
               npm_config_location: expect.any(String),
               npm_config_min_release_age: expect.any(String),
               npm_config_node_options: expect.any(String),
+              npm_config_script_shell: expect.any(String),
+              npm_config_strict_ssl: expect.any(String),
               npm_config_userconfig: expect.any(String),
               npm_lifecycle_event: expect.any(String),
               npm_package_name: expect.any(String),

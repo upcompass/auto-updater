@@ -10,7 +10,7 @@ It intentionally does one thing: asks npm for the host package's configured `lat
 - The library never auto-runs on import.
 - `check()` performs one direct `npm view` lookup using npm's normal registry/auth/proxy config.
 - Only npm's configured `latest` dist-tag is considered.
-- npm config is followed for registry, auth, proxy, scripts, and `min-release-age`; environment overrides that can lower the release-age gate or inject Node options are stripped.
+- npm config is followed for registry, auth, proxy, scripts, and `min-release-age`; environment overrides that can lower the release-age gate, inject Node options, alter script shells, or weaken TLS trust are stripped.
 - The npm executable is resolved next to `process.execPath`, not through `PATH`.
 - Automatic installation is opt-in with `autoInstall: true`.
 - Installs are always global npm installs of the exact checked version.
