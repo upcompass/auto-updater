@@ -1,68 +1,70 @@
 import { execFile, execFileSync } from 'child_process'
 import { EventEmitter } from 'events'
+import { existsSync } from 'fs'
+import { dirname, join, resolve as resolvePath } from 'path'
 import * as semver from 'semver'
-import { formatCommandForDisplay, splitCommand } from './command-utils'
 import type {
-  InstallCommandValue,
   InstallResult,
+  Logger,
   RunResult,
   UpdateInfo,
   UpdaterOptions,
 } from './contracts'
-import { DEFAULT_NPM_REGISTRY } from './defaults'
-import { loadUpdateNotifier } from './load-update-notifier'
-import {
-  normalizeUpdaterOptions,
-  type NormalizedUpdaterOptions,
-} from './updater-options'
+import { assertValidPackageName } from './validation'
 
-interface CheckResult {
-  deferred: boolean
-  update?: UpdateInfo
-}
-
-interface NpmSettings {
-  before?: Date
-  registryUrl?: string
-  tag: string
+interface NormalizedUpdaterOptions extends UpdaterOptions {
+  autoInstall: boolean
+  cwd: string
+  logger: Logger
+  minimumReleaseAgeMs: number
+  shouldNotify: boolean
 }
 
 interface PackageMetadata {
   'dist-tags'?: {
-    [tagName: string]: string
+    latest?: string
   }
   time?: {
     [version: string]: string
   }
-  versions?: string[]
-}
-
-interface InstallTarget {
-  before?: Date
-  packageSpec: string
-  registryUrl?: string
 }
 
 interface InstallExecution {
   args: string[]
   command: string
+  cwd: string
+  env: NodeJS.ProcessEnv
   file: string
 }
 
-// Preserve the exact install target across check() and install() even if tags move.
-const installTargetSymbol = Symbol('installTarget')
+const DEFAULT_INSTALL_MAX_BUFFER = 10 * 1024 * 1024
+const UNSAFE_NPM_ENV_KEYS = [
+  'init_cwd',
+  'node_options',
+  'npm_config_min-release-age',
+  'npm_config_min_release_age',
+  'npm_config_node-options',
+  'npm_config_node_options',
+  'npm_config_globalconfig',
+  'npm_config_location',
+  'npm_config_userconfig',
+]
 
-type InternalUpdateInfo = UpdateInfo & {
-  [installTargetSymbol]?: InstallTarget
+const defaultLogger: Logger = {
+  log(message: string) {
+    process.stdout.write(`${message}\n`)
+  },
 }
 
 export class Updater {
   private eventEmitter: EventEmitter
   private options: NormalizedUpdaterOptions
+  private trustedInstallTargets: WeakMap<UpdateInfo, string>
 
   constructor(options: UpdaterOptions) {
     this.eventEmitter = new EventEmitter()
     this.options = normalizeUpdaterOptions(options)
+    this.trustedInstallTargets = new WeakMap()
   }
 
   on(eventName: string, listener: (...args: unknown[]) => void): this {
@@ -78,19 +80,28 @@ export class Updater {
     this.emit('checking', this.options.pkg)
 
     try {
-      const npmSettings = this.resolveNpmSettings(this.options.pkg.name)
-      const checkResult = await this.requestUpdateViaNpm(npmSettings)
-      const update = checkResult.update
+      const metadata = this.fetchPackageMetadata(this.options.pkg.name)
+      const update = this.resolveUpdate(metadata)
 
       if (!update) {
-        if (!checkResult.deferred) {
-          this.emit('up-to-date', this.options.pkg)
-        }
+        this.emit('up-to-date', this.options.pkg)
         return undefined
       }
 
-      this.emit('update-available', update)
-      return update
+      const minimumReleaseAgeMs = this.resolveMinimumReleaseAgeMs()
+
+      if (this.isDeferredByAge(update, minimumReleaseAgeMs)) {
+        this.emit('update-deferred-by-age', {
+          minimumReleaseAgeMs,
+          update,
+        })
+        return undefined
+      }
+
+      const trustedUpdate = this.attachInstallTarget(update, update.latest)
+      Object.freeze(trustedUpdate)
+      this.emit('update-available', trustedUpdate)
+      return trustedUpdate
     } catch (error) {
       this.emit('check-error', error)
       throw error
@@ -106,9 +117,9 @@ export class Updater {
       }
     }
 
-    const command = this.buildInstallCommand(update)
-
     if (!this.options.autoInstall) {
+      const command = this.buildInstallCommand(update)
+
       if (this.options.shouldNotify) {
         this.notify(update, command)
       }
@@ -134,7 +145,7 @@ export class Updater {
   install(update: UpdateInfo): Promise<InstallResult> {
     const execution = this.buildInstallExecution(update)
     const command = execution.command
-    const cwd = this.options.cwd
+    const cwd = execution.cwd
 
     this.emit('install-start', {
       command,
@@ -180,7 +191,16 @@ export class Updater {
         resolve(result)
       }
 
-      execFile(execution.file, execution.args, { cwd }, handleResult)
+      execFile(
+        execution.file,
+        execution.args,
+        {
+          cwd,
+          env: execution.env,
+          maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
+        },
+        handleResult,
+      )
     })
   }
 
@@ -195,265 +215,112 @@ export class Updater {
   }
 
   private buildInstallCommand(update: UpdateInfo): string {
-    return this.buildInstallExecution(update).command
+    return this.formatInstallCommand(
+      update,
+      this.resolveTrustedInstallTarget(update),
+    )
   }
 
   private buildInstallExecution(update: UpdateInfo): InstallExecution {
-    if (typeof this.options.installCommand === 'function') {
-      return this.resolveCustomInstallExecution(
-        this.options.installCommand(update, this.options),
-      )
-    }
-
-    if (this.options.installCommand) {
-      if (
-        typeof this.options.installCommand === 'string' &&
-        !this.options.installCommand.trim()
-      ) {
-        return this.buildDefaultInstallExecution(update)
-      }
-
-      return this.resolveCustomInstallExecution(this.options.installCommand)
-    }
-
-    return this.buildDefaultInstallExecution(update)
-  }
-
-  private buildDefaultInstallExecution(update: UpdateInfo): InstallExecution {
-    const args = this.buildDefaultInstallArgs(update)
+    const version = this.resolveTrustedInstallTarget(update)
+    const command = this.formatInstallCommand(update, version)
+    const npmArgs = ['install', '-g', `${update.name}@${version}`]
 
     return {
-      args,
-      command: formatCommandForDisplay('npm', args),
-      file: this.getNpmExecutable(),
+      args: [this.getNpmCliPath()].concat(npmArgs),
+      command,
+      cwd: this.resolveNpmCwd(),
+      env: this.resolveNpmEnv(),
+      file: process.execPath,
     }
   }
 
-  private resolveCustomInstallExecution(
-    installCommand: InstallCommandValue,
-  ): InstallExecution {
-    if (Array.isArray(installCommand)) {
-      return this.buildArgvInstallExecution(installCommand)
-    }
-
-    if (typeof installCommand === 'string') {
-      return this.buildParsedInstallExecution(installCommand)
-    }
-
-    if (!installCommand.file || !installCommand.file.trim()) {
-      throw new Error(
-        'installCommand.file is required when using an object override',
-      )
-    }
-
-    const file = installCommand.file.trim()
-    const args = Array.isArray(installCommand.args)
-      ? installCommand.args.slice()
-      : []
-
-    return {
-      args,
-      command:
-        installCommand.displayCommand || formatCommandForDisplay(file, args),
-      file,
-    }
+  private formatInstallCommand(update: UpdateInfo, version: string): string {
+    return `npm install -g ${update.name}@${version}`
   }
 
-  private buildArgvInstallExecution(commandParts: string[]): InstallExecution {
-    if (!commandParts.length || !commandParts[0].trim()) {
-      throw new Error('installCommand must include an executable name')
+  private resolveTrustedInstallTarget(update: UpdateInfo): string {
+    const installTarget = this.trustedInstallTargets.get(update)
+
+    if (!installTarget) {
+      throw new Error('install requires an update returned by check()')
     }
 
-    const [file, ...args] = commandParts
-
-    return {
-      args,
-      command: formatCommandForDisplay(file, args),
-      file,
-    }
+    return installTarget
   }
 
-  private buildParsedInstallExecution(command: string): InstallExecution {
-    return this.buildArgvInstallExecution(splitCommand(command))
+  private fetchPackageMetadata(packageName: string): PackageMetadata {
+    const npmArgs = ['view', '--json', packageName, 'time', 'dist-tags']
+
+    return JSON.parse(this.readNpm(npmArgs))
   }
 
-  private buildDefaultInstallArgs(update: UpdateInfo): string[] {
-    const installTarget = (update as InternalUpdateInfo)[installTargetSymbol]
-    const npmSettings = this.resolveNpmSettings(update.name)
-    const effectiveBefore = installTarget ? installTarget.before : undefined
-    const packageSpec = installTarget
-      ? installTarget.packageSpec
-      : update.latest
-    const registryUrl = installTarget
-      ? installTarget.registryUrl
-      : npmSettings.registryUrl
-    const args = ['install']
+  private resolveMinimumReleaseAgeMs(): number {
+    const npmMinimumReleaseAgeMs = this.readNpmMinReleaseAgeMs()
 
-    if (this.options.isGlobal) {
-      args.push('-g')
+    if (typeof npmMinimumReleaseAgeMs !== 'number') {
+      return this.options.minimumReleaseAgeMs
     }
 
-    if (registryUrl && !this.isDefaultRegistry(registryUrl)) {
-      args.push(`--registry=${registryUrl}`)
-    }
-
-    if (effectiveBefore) {
-      args.push(`--before=${effectiveBefore.toISOString()}`)
-    }
-
-    args.push(`${update.name}@${packageSpec}`)
-    return args
+    return Math.max(this.options.minimumReleaseAgeMs, npmMinimumReleaseAgeMs)
   }
 
-  private async requestNotifierUpdate(): Promise<UpdateInfo | undefined> {
-    const updateNotifierModule = await loadUpdateNotifier()
-    const notifier = updateNotifierModule.default({
-      pkg: this.options.pkg,
-      updateCheckInterval: 0,
-    })
-    const update = await notifier.fetchInfo()
+  private readNpmMinReleaseAgeMs(): number | undefined {
+    const npmArgs = ['config', 'get', 'min-release-age']
 
-    if (!update || update.current === update.latest) {
+    return parseNpmMinReleaseAge(this.readNpm(npmArgs).trim())
+  }
+
+  private readNpm(npmArgs: string[]): string {
+    return execFileSync(
+      process.execPath,
+      [this.getNpmCliPath()].concat(npmArgs),
+      {
+        cwd: this.resolveNpmCwd(),
+        encoding: 'utf8',
+        env: this.resolveNpmEnv(),
+        maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
+      },
+    )
+  }
+
+  private resolveUpdate(metadata: PackageMetadata): UpdateInfo | undefined {
+    const currentVersion = this.options.pkg.version
+    const latestVersion = metadata['dist-tags'] && metadata['dist-tags'].latest
+
+    if (
+      !latestVersion ||
+      !semver.valid(currentVersion) ||
+      !semver.valid(latestVersion) ||
+      !semver.gt(latestVersion, currentVersion)
+    ) {
       return undefined
     }
 
-    return this.normalizeNotifierUpdate(update)
-  }
-
-  private normalizeNotifierUpdate(update: {
-    current: string
-    latest: string
-    name: string
-    type?: string
-  }): UpdateInfo {
-    return {
-      current: update.current,
-      latest: update.latest,
-      name: update.name || this.options.pkg.name,
-      type: update.type,
-    }
-  }
-
-  private async requestUpdateViaNpm(
-    npmSettings: NpmSettings,
-  ): Promise<CheckResult> {
-    const effectiveBefore = this.resolveEffectiveBeforeDate(npmSettings.before)
-    let metadata: PackageMetadata
-
-    try {
-      metadata = this.fetchPackageMetadata(
-        this.options.pkg.name,
-        npmSettings.registryUrl,
-      )
-    } catch (error) {
-      return {
-        deferred: false,
-        update: await this.requestNotifierFallbackUpdate(
-          npmSettings,
-          effectiveBefore,
-          error,
-        ),
-      }
-    }
-
-    const currentVersion = this.options.pkg.version
-    const taggedVersion = this.resolveTaggedVersion(metadata, npmSettings.tag)
-
-    if (
-      !taggedVersion ||
-      !semver.valid(currentVersion) ||
-      !semver.valid(taggedVersion)
-    ) {
-      return {
-        deferred: false,
-        update: await this.requestNotifierFallbackUpdate(
-          npmSettings,
-          effectiveBefore,
-        ),
-      }
-    }
-
-    if (!effectiveBefore) {
-      const update = this.buildUpdateInfo(
-        currentVersion,
-        taggedVersion,
-        this.options.pkg.name,
-        metadata,
-      )
-
-      if (!update || !semver.gt(taggedVersion, currentVersion)) {
-        return {
-          deferred: false,
-        }
-      }
-
-      return {
-        deferred: false,
-        update: this.attachInstallTarget(update, {
-          packageSpec: taggedVersion,
-          registryUrl: npmSettings.registryUrl,
-        }),
-      }
-    }
-
-    const eligibleVersion = this.findEligibleVersion(
+    return this.buildUpdateInfo(
+      currentVersion,
+      latestVersion,
+      this.options.pkg.name,
       metadata,
-      taggedVersion,
-      effectiveBefore,
     )
-
-    if (eligibleVersion && semver.gt(eligibleVersion, currentVersion)) {
-      return {
-        deferred: false,
-        update: this.attachInstallTarget(
-          this.buildUpdateInfo(
-            currentVersion,
-            eligibleVersion,
-            this.options.pkg.name,
-            metadata,
-          ),
-          {
-            before: effectiveBefore,
-            packageSpec: eligibleVersion,
-            registryUrl: npmSettings.registryUrl,
-          },
-        ),
-      }
-    }
-
-    if (semver.gt(taggedVersion, currentVersion)) {
-      this.emit('update-deferred-by-age', {
-        minimumReleaseAgeMs: this.options.minimumReleaseAgeMs,
-        update: this.buildUpdateInfo(
-          currentVersion,
-          taggedVersion,
-          this.options.pkg.name,
-          metadata,
-        ),
-      })
-
-      return {
-        deferred: true,
-      }
-    }
-
-    return {
-      deferred: false,
-    }
   }
 
   private buildUpdateInfo(
     currentVersion: string,
-    targetVersion: string,
+    latestVersion: string,
     packageName: string,
     metadata: PackageMetadata,
   ): UpdateInfo {
-    const publishedAt = this.readPublishedAt(metadata, targetVersion)
+    const publishedAt = this.readPublishedAt(metadata, latestVersion)
+    const minimumAgeStartedAt = this.resolveMinimumAgeStartedAt(
+      metadata,
+      latestVersion,
+    )
     const update: UpdateInfo = {
       current: currentVersion,
-      latest: targetVersion,
+      latest: latestVersion,
       name: packageName,
-      type: semver.diff(currentVersion, targetVersion) || 'latest',
+      type: semver.diff(currentVersion, latestVersion) || 'latest',
     }
 
     if (!publishedAt) {
@@ -461,117 +328,31 @@ export class Updater {
     }
 
     return Object.assign({}, update, {
-      ageMs: Date.now() - publishedAt.getTime(),
+      ageMs: minimumAgeStartedAt
+        ? Date.now() - minimumAgeStartedAt.getTime()
+        : undefined,
       publishedAt: publishedAt.toISOString(),
     })
   }
 
-  private attachInstallTarget(
+  private isDeferredByAge(
     update: UpdateInfo,
-    installTarget: InstallTarget,
-  ): UpdateInfo {
-    const internalUpdate = update as InternalUpdateInfo
-
-    Object.defineProperty(internalUpdate, installTargetSymbol, {
-      configurable: true,
-      value: installTarget,
-      writable: true,
-    })
-    return internalUpdate
-  }
-
-  private canUseNotifierFallback(
-    npmSettings: NpmSettings,
-    effectiveBefore?: Date,
+    minimumReleaseAgeMs: number,
   ): boolean {
-    return (
-      !effectiveBefore &&
-      npmSettings.tag === 'latest' &&
-      this.isDefaultRegistry(npmSettings.registryUrl)
-    )
-  }
-
-  private fetchPackageMetadata(
-    packageName: string,
-    registryUrl?: string,
-  ): PackageMetadata {
-    const args = ['view', '--json']
-
-    if (registryUrl) {
-      args.push(`--registry=${registryUrl}`)
+    if (minimumReleaseAgeMs <= 0) {
+      return false
     }
 
-    args.push(packageName, 'versions', 'time', 'dist-tags')
-
-    return JSON.parse(
-      execFileSync(this.getNpmExecutable(), args, {
-        cwd: this.options.cwd,
-        encoding: 'utf8',
-      }),
-    )
-  }
-
-  private findEligibleVersion(
-    metadata: PackageMetadata,
-    taggedVersion: string,
-    effectiveBefore: Date,
-  ): string | undefined {
-    const versions = metadata.versions || []
-    let candidateVersion: string | undefined
-
-    for (const version of versions) {
-      if (!semver.valid(version) || !semver.lte(version, taggedVersion)) {
-        continue
-      }
-
-      const publishedAt = this.readPublishedAt(metadata, version)
-
-      if (!publishedAt || publishedAt.getTime() > effectiveBefore.getTime()) {
-        continue
-      }
-
-      if (!candidateVersion || semver.gt(version, candidateVersion)) {
-        candidateVersion = version
-      }
-    }
-
-    return candidateVersion
-  }
-
-  private getNpmExecutable(): string {
-    return process.platform === 'win32' ? 'npm.cmd' : 'npm'
-  }
-
-  private isDefaultRegistry(registryUrl?: string): boolean {
-    if (!registryUrl) {
+    if (typeof update.ageMs !== 'number') {
       return true
     }
 
-    return (
-      normalizeRegistryUrl(registryUrl) ===
-      normalizeRegistryUrl(DEFAULT_NPM_REGISTRY)
-    )
+    return update.ageMs < minimumReleaseAgeMs
   }
 
-  private readNpmConfig(key: string): string | undefined {
-    try {
-      const value = execFileSync(
-        this.getNpmExecutable(),
-        ['config', 'get', key],
-        {
-          cwd: this.options.cwd,
-          encoding: 'utf8',
-        },
-      ).trim()
-
-      if (!value || value === 'null' || value === 'undefined') {
-        return undefined
-      }
-
-      return value
-    } catch {
-      return undefined
-    }
+  private attachInstallTarget(update: UpdateInfo, version: string): UpdateInfo {
+    this.trustedInstallTargets.set(update, version)
+    return update
   }
 
   private readPublishedAt(
@@ -591,98 +372,137 @@ export class Updater {
     return publishedAt
   }
 
-  private resolveEffectiveBeforeDate(npmBefore?: Date): Date | undefined {
-    const minimumReleaseAgeBefore =
-      this.options.minimumReleaseAgeMs > 0
-        ? new Date(Date.now() - this.options.minimumReleaseAgeMs)
-        : undefined
+  private resolveMinimumAgeStartedAt(
+    metadata: PackageMetadata,
+    version: string,
+  ): Date | undefined {
+    const publishedAt = this.readPublishedAt(metadata, version)
+    const modifiedAt = this.readPackageMetadataModifiedAt(metadata)
 
-    if (!npmBefore) {
-      return minimumReleaseAgeBefore
+    if (!publishedAt || !modifiedAt) {
+      return publishedAt
     }
 
-    if (!minimumReleaseAgeBefore) {
-      return npmBefore
-    }
-
-    return npmBefore.getTime() < minimumReleaseAgeBefore.getTime()
-      ? npmBefore
-      : minimumReleaseAgeBefore
+    return modifiedAt.getTime() > publishedAt.getTime()
+      ? modifiedAt
+      : publishedAt
   }
 
-  private async requestNotifierFallbackUpdate(
-    npmSettings: NpmSettings,
-    effectiveBefore: Date | undefined,
-    originalError?: unknown,
-  ): Promise<UpdateInfo | undefined> {
-    if (!this.canUseNotifierFallback(npmSettings, effectiveBefore)) {
-      if (originalError instanceof Error) {
-        throw originalError
-      }
-
-      throw new Error(
-        `Unable to safely resolve update metadata for ${this.options.pkg.name}`,
-      )
-    }
-
-    const update = await this.requestNotifierUpdate()
-
-    if (!update) {
+  private readPackageMetadataModifiedAt(
+    metadata: PackageMetadata,
+  ): Date | undefined {
+    if (!metadata.time || !metadata.time.modified) {
       return undefined
     }
 
-    return this.attachInstallTarget(update, {
-      packageSpec: update.latest,
+    const modifiedAt = new Date(metadata.time.modified)
+
+    if (isNaN(modifiedAt.getTime())) {
+      return undefined
+    }
+
+    return modifiedAt
+  }
+
+  private getNpmCliPath(): string {
+    const nodeDirectory = dirname(process.execPath)
+    const candidates = [
+      join(nodeDirectory, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      join(
+        nodeDirectory,
+        '..',
+        'lib',
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      ),
+    ]
+    const npmCliPath = candidates.find((candidate) => existsSync(candidate))
+
+    if (!npmCliPath) {
+      throw new Error(
+        'Unable to find npm-cli.js next to the Node.js executable',
+      )
+    }
+
+    return npmCliPath
+  }
+
+  private resolveNpmCwd(): string {
+    return this.options.cwd
+  }
+
+  private resolveNpmEnv(): NodeJS.ProcessEnv {
+    const env = Object.assign({}, process.env)
+
+    Object.keys(env).forEach((key) => {
+      if (isUnsafeNpmEnvironmentKey(key)) {
+        delete env[key]
+      }
     })
-  }
 
-  private resolveNpmSettings(packageName: string): NpmSettings {
-    const packageScope =
-      packageName.charAt(0) === '@' ? packageName.split('/')[0] : undefined
-    const scopedRegistry = packageScope
-      ? this.readNpmConfig(`${packageScope}:registry`)
-      : undefined
-
-    return {
-      before: parseNpmDate(this.readNpmConfig('before')),
-      registryUrl:
-        this.options.registryUrl ||
-        scopedRegistry ||
-        this.readNpmConfig('registry'),
-      tag: this.readNpmConfig('tag') || 'latest',
-    }
-  }
-
-  private resolveTaggedVersion(
-    metadata: PackageMetadata,
-    tag: string,
-  ): string | undefined {
-    if (metadata['dist-tags'] && metadata['dist-tags'][tag]) {
-      return metadata['dist-tags'][tag]
-    }
-
-    if (metadata['dist-tags']) {
-      return metadata['dist-tags'].latest
-    }
-
-    return undefined
+    env.NO_UPDATE_NOTIFIER = env.NO_UPDATE_NOTIFIER || '1'
+    return env
   }
 }
 
-function parseNpmDate(value?: string): Date | undefined {
-  if (!value) {
-    return undefined
-  }
+function isUnsafeNpmEnvironmentKey(key: string): boolean {
+  const normalizedKey = key.toLowerCase()
 
-  const parsedDate = new Date(value)
-
-  if (isNaN(parsedDate.getTime())) {
-    return undefined
-  }
-
-  return parsedDate
+  return (
+    normalizedKey.startsWith('npm_lifecycle_') ||
+    normalizedKey.startsWith('npm_package_') ||
+    UNSAFE_NPM_ENV_KEYS.includes(normalizedKey)
+  )
 }
 
-function normalizeRegistryUrl(value: string): string {
-  return value.trim().replace(/\/+$/, '').toLowerCase()
+function normalizeUpdaterOptions(
+  options: UpdaterOptions,
+): NormalizedUpdaterOptions {
+  if (!options || !options.pkg || !options.pkg.name || !options.pkg.version) {
+    throw new Error('options.pkg.name and options.pkg.version are required')
+  }
+
+  assertValidPackageName(options.pkg.name, 'options.pkg.name')
+
+  return Object.assign({}, options, {
+    autoInstall: options.autoInstall === true,
+    cwd: options.cwd ? resolvePath(options.cwd) : resolveDefaultNpmCwd(),
+    logger: options.logger || defaultLogger,
+    minimumReleaseAgeMs: normalizeMinimumReleaseAgeMs(
+      options.minimumReleaseAgeMs,
+    ),
+    shouldNotify: options.shouldNotify !== false,
+  })
+}
+
+function resolveDefaultNpmCwd(): string {
+  return dirname(process.execPath)
+}
+
+function normalizeMinimumReleaseAgeMs(value?: number): number {
+  if (value === undefined) {
+    return 0
+  }
+
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error('minimumReleaseAgeMs must be a finite non-negative number')
+  }
+
+  return value
+}
+
+function parseNpmMinReleaseAge(value?: string): number | undefined {
+  if (!value || value === 'null' || value === 'undefined') {
+    return undefined
+  }
+
+  const days = Number(value)
+
+  if (!Number.isFinite(days) || days < 0) {
+    throw new Error('npm min-release-age must be a finite non-negative number')
+  }
+
+  return Math.floor(days * 24 * 60 * 60 * 1000)
 }

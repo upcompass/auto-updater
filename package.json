@@ -50,8 +50,7 @@
     ]
   },
   "dependencies": {
-    "semver": "7.8.1",
-    "update-notifier": "7.3.1"
+    "semver": "7.8.1"
   },
   "devDependencies": {
     "@eslint/js": "9.39.4",
@@ -60,10 +59,10 @@
     "globals": "17.6.0",
     "husky": "9.1.7",
     "jest": "30.4.2",
-    "typescript-eslint": "8.60.1",
     "lint-staged": "16.2.6",
     "prettier": "3.8.3",
     "tsup": "8.5.1",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.60.1"
   }
 }

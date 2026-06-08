@@ -2,14 +2,17 @@ import { existsSync, readFileSync, statSync } from 'fs'
 import { dirname, resolve as resolvePath } from 'path'
 import type {
   CreateUpdaterOptions,
-  PackageContext,
   PackageReference,
   UpdaterOptions,
 } from './contracts'
-import {
-  DEFAULT_CREATE_UPDATER_OPTIONS,
-  DEFAULT_MINIMUM_RELEASE_AGE_MS,
-} from './defaults'
+import { assertValidPackageName } from './validation'
+
+export const DEFAULT_MINIMUM_RELEASE_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+interface ResolvedPackageContext {
+  cwd: string
+  pkg: PackageReference
+}
 
 export function readPackage(filePath: string): PackageReference {
   return JSON.parse(readFileSync(filePath, 'utf8'))
@@ -18,7 +21,7 @@ export function readPackage(filePath: string): PackageReference {
 export function normalizeCreateUpdaterOptions(
   options: CreateUpdaterOptions = {},
 ): CreateUpdaterOptions {
-  return Object.assign({}, DEFAULT_CREATE_UPDATER_OPTIONS, options, {
+  return Object.assign({}, options, {
     minimumReleaseAgeMs:
       options.minimumReleaseAgeMs ?? DEFAULT_MINIMUM_RELEASE_AGE_MS,
   })
@@ -28,36 +31,35 @@ export function resolveUpdaterOptions(
   options: CreateUpdaterOptions,
 ): UpdaterOptions {
   const normalizedOptions = normalizeCreateUpdaterOptions(options)
-  const { packageFile, packageResolver, ...updaterOptions } = normalizedOptions
+  const { packageFile, ...updaterOptions } = normalizedOptions
 
   if (normalizedOptions.pkg) {
+    if (packageFile) {
+      throw new Error('Pass either pkg or packageFile, not both')
+    }
+
     return Object.assign({}, updaterOptions, {
-      cwd:
-        normalizedOptions.cwd ||
-        (packageFile ? dirname(resolvePath(packageFile)) : undefined),
       pkg: normalizedOptions.pkg,
     })
   }
 
-  const packageContext = packageResolver
-    ? validatePackageContext(packageResolver(normalizedOptions))
-    : resolvePackageContext(packageFile)
+  const packageContext = resolvePackage(packageFile)
 
   return Object.assign({}, updaterOptions, {
-    cwd: normalizedOptions.cwd || packageContext.cwd,
+    cwd: packageContext.cwd,
     pkg: packageContext.pkg,
   })
 }
 
-function resolvePackageContext(packageFile?: string): PackageContext {
+function resolvePackage(packageFile?: string): ResolvedPackageContext {
   const resolvedPackageFile = packageFile
     ? resolvePath(packageFile)
     : detectHostPackageFile()
 
-  return validatePackageContext({
+  return {
     cwd: dirname(resolvedPackageFile),
-    pkg: readPackage(resolvedPackageFile),
-  })
+    pkg: validatePackage(readPackage(resolvedPackageFile)),
+  }
 }
 
 function detectHostPackageFile(): string {
@@ -72,7 +74,7 @@ function detectHostPackageFile(): string {
   }
 
   throw new Error(
-    'Unable to detect host package.json automatically. Pass pkg to new Updater({ pkg }) or pkg, packageFile, or packageResolver to createUpdater() or updater.extend().',
+    'Unable to detect host package.json automatically. Pass pkg to new Updater({ pkg }) or pkg/packageFile to createUpdater() or updater.extend().',
   )
 }
 
@@ -96,8 +98,6 @@ function collectHostPackageCandidates(): string[] {
   if (process.argv[1]) {
     candidates.push(process.argv[1])
   }
-
-  candidates.push(process.cwd())
 
   return Array.from(
     new Set(candidates.map((candidate) => resolvePath(candidate))),
@@ -136,20 +136,12 @@ function resolveSearchDirectory(startPath: string): string {
     : dirname(resolvedPath)
 }
 
-function validatePackageContext(
-  packageContext: PackageContext,
-): PackageContext {
-  if (!packageContext || !packageContext.cwd) {
-    throw new Error('packageResolver must return a cwd value')
+function validatePackage(pkg: PackageReference): PackageReference {
+  if (!pkg || !pkg.name || !pkg.version) {
+    throw new Error('package context must include pkg.name and pkg.version')
   }
 
-  if (
-    !packageContext.pkg ||
-    !packageContext.pkg.name ||
-    !packageContext.pkg.version
-  ) {
-    throw new Error('packageResolver must return pkg.name and pkg.version')
-  }
+  assertValidPackageName(pkg.name, 'package context pkg.name')
 
-  return packageContext
+  return pkg
 }

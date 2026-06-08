@@ -57,19 +57,23 @@ async function main() {
   fs.mkdirSync(cacheDir, { recursive: true })
   fs.mkdirSync(workspaceDir, { recursive: true })
 
+  const smokeEnv = Object.assign({}, process.env, {
+    NO_UPDATE_NOTIFIER: '1',
+    npm_config_audit: 'false',
+    npm_config_cache: cacheDir,
+    npm_config_fund: 'false',
+    npm_config_prefix: prefixDir,
+    npm_config_progress: 'false',
+    npm_config_update_notifier: 'false',
+  })
+
   console.log('Building library...')
   runNpmInherited(['run', 'build'], {
     cwd: repoRoot,
+    env: smokeEnv,
   })
 
-  const runtimeDependencyNames = collectInstalledDependencyClosure(
-    Object.keys(rootPackage.dependencies || {}),
-  )
-
-  console.log('Creating smoke CLI tarballs...')
-  const cliPackages = smokeVersions.map((entry) => {
-    return createCliPackage(entry.version, runtimeDependencyNames, packDir)
-  })
+  const cliPackages = []
 
   const server = http.createServer((request, response) => {
     handleRegistryRequest(request, response, cliPackages)
@@ -84,30 +88,39 @@ async function main() {
   }
 
   const registryUrl = `http://127.0.0.1:${address.port}`
-  const smokeEnv = Object.assign({}, process.env, {
-    NO_UPDATE_NOTIFIER: '1',
-    npm_config_audit: 'false',
-    npm_config_cache: cacheDir,
-    npm_config_fund: 'false',
-    npm_config_prefix: prefixDir,
-    npm_config_progress: 'false',
+  const runtimeDependencyNames = collectInstalledDependencyClosure(
+    Object.keys(rootPackage.dependencies || {}),
+  )
+
+  console.log('Creating smoke CLI tarballs...')
+  smokeVersions.forEach((entry) => {
+    cliPackages.push(
+      createCliPackage(
+        entry.version,
+        runtimeDependencyNames,
+        packDir,
+        smokeEnv,
+      ),
+    )
+  })
+
+  const registryEnv = Object.assign({}, smokeEnv, {
     npm_config_registry: registryUrl,
-    npm_config_update_notifier: 'false',
   })
 
   try {
     console.log(`Installing ${smokePackageName}@1.0.0 into temporary prefix...`)
     runNpmInherited(['install', '-g', cliPackages[0].tarballPath], {
       cwd: workspaceDir,
-      env: smokeEnv,
+      env: registryEnv,
     })
 
-    const globalBinDir = getGlobalBinDir(workspaceDir, smokeEnv)
+    const globalBinDir = getGlobalBinDir(workspaceDir, registryEnv)
     const binaryPath = path.join(globalBinDir, getBinaryName(smokePackageName))
 
     console.log('Running installed CLI to trigger self-update...')
     const firstRun = await runBinary(binaryPath, [], {
-      env: smokeEnv,
+      env: registryEnv,
     })
     const firstResult = JSON.parse(firstRun.trim())
 
@@ -120,7 +133,7 @@ async function main() {
     console.log('Verifying installed CLI version...')
     const updatedVersion = (
       await runBinary(binaryPath, ['--version'], {
-        env: smokeEnv,
+        env: registryEnv,
       })
     ).trim()
 
@@ -132,7 +145,7 @@ async function main() {
 
     console.log('Running installed CLI again to confirm it is up to date...')
     const secondRun = await runBinary(binaryPath, [], {
-      env: smokeEnv,
+      env: registryEnv,
     })
     const secondResult = JSON.parse(secondRun.trim())
 
@@ -220,7 +233,7 @@ function copyInstalledPackage(packageName, destinationNodeModulesDir) {
   )
 }
 
-function createCliPackage(version, runtimeDependencyNames, packDir) {
+function createCliPackage(version, runtimeDependencyNames, packDir, env) {
   const packageDir = path.join(tempRoot, `cli-${version}`)
   const bundledDependencyNames = [libraryPackageName].concat(
     runtimeDependencyNames,
@@ -265,7 +278,7 @@ function createCliPackage(version, runtimeDependencyNames, packDir) {
     version,
   })
 
-  const pack = packPackage(packageDir, packDir)
+  const pack = packPackage(packageDir, packDir, env)
   const manifest = readJson(path.join(packageDir, 'package.json'))
 
   return {
@@ -446,16 +459,34 @@ function listen(server) {
   })
 }
 
-function packPackage(cwd, packDir) {
-  const [pack] = JSON.parse(
-    runNpm(['pack', '--json', '--pack-destination', packDir], {
-      cwd,
-    }),
-  )
+function packPackage(cwd, packDir, env) {
+  const existingFiles = new Set(fs.readdirSync(packDir))
+  const output = runNpm(['pack', '--json', '--pack-destination', packDir], {
+    cwd,
+    env,
+  })
+
+  const pack = output.trim()
+    ? JSON.parse(output)[0]
+    : resolvePackedTarball(packDir, existingFiles)
 
   return Object.assign({}, pack, {
     tarballPath: path.join(packDir, pack.filename),
   })
+}
+
+function resolvePackedTarball(packDir, existingFiles) {
+  const createdFiles = fs.readdirSync(packDir).filter((fileName) => {
+    return fileName.endsWith('.tgz') && !existingFiles.has(fileName)
+  })
+
+  if (createdFiles.length !== 1) {
+    throw new Error('npm pack did not report exactly one generated tarball')
+  }
+
+  return {
+    filename: createdFiles[0],
+  }
 }
 
 function readJson(filePath) {
@@ -538,6 +569,7 @@ function runNpm(args, options) {
     Object.assign(
       {
         encoding: 'utf8',
+        maxBuffer: 10 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
       },
       options,

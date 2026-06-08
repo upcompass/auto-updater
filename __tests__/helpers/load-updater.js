@@ -34,30 +34,15 @@ function loadUpdater(config) {
       return options.execFileSyncImplementation(file, args)
     }
 
-    if (args[0] === 'config' && args[1] === 'get') {
-      const npmConfig = options.npmConfig || {}
-      const key = args[2]
-
-      if (key === 'before') {
-        return `${npmConfig.before || 'undefined'}\n`
+    if (args.includes('config') && args.includes('get')) {
+      if (options.npmConfigError) {
+        throw options.npmConfigError
       }
 
-      if (key === 'registry') {
-        return `${npmConfig.registry || 'https://registry.npmjs.org/'}\n`
-      }
-
-      if (key === 'tag') {
-        return `${npmConfig.tag || 'latest'}\n`
-      }
-
-      if (/:registry$/.test(key)) {
-        return `${npmConfig.scopedRegistry || 'undefined'}\n`
-      }
-
-      return 'undefined\n'
+      return `${options.npmMinReleaseAge || 'undefined'}\n`
     }
 
-    if (args[0] === 'view') {
+    if (args.includes('view')) {
       if (options.npmViewError) {
         throw options.npmViewError
       }
@@ -69,9 +54,6 @@ function loadUpdater(config) {
             latest: options.update ? options.update.latest : '1.0.0',
           },
           time: {},
-          versions: options.update
-            ? [options.update.current, options.update.latest].filter(Boolean)
-            : [],
         })
       )
     }
@@ -79,34 +61,10 @@ function loadUpdater(config) {
     return ''
   })
 
-  const updateNotifierMock = jest.fn((notifierOptions) => {
-    if (typeof options.onNotifier === 'function') {
-      options.onNotifier(notifierOptions)
-    }
-
-    const fetchInfo = jest.fn(() => {
-      if (options.updateError) {
-        return Promise.reject(options.updateError)
-      }
-
-      return Promise.resolve(options.update)
-    })
-
-    return {
-      fetchInfo,
-      update: options.update,
-      notify: jest.fn(),
-    }
-  })
-
   jest.doMock('child_process', () => ({
     exec: execMock,
     execFile: execFileMock,
     execFileSync: execFileSyncMock,
-  }))
-  jest.doMock('update-notifier', () => ({
-    __esModule: true,
-    default: updateNotifierMock,
   }))
 
   const updaterModule = require(
@@ -118,7 +76,6 @@ function loadUpdater(config) {
       execMock,
       execFileMock,
       execFileSyncMock,
-      updateNotifierMock,
     },
     updaterModule,
   )

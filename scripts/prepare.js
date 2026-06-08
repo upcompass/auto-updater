@@ -1,12 +1,14 @@
-const { execSync } = require('child_process')
+const { execFileSync } = require('child_process')
 const { existsSync } = require('fs')
 
+const npmExecutable = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+
 if (existsSync('.git')) {
-  execSync('npx --no-install husky', {
-    stdio: 'inherit'
+  execFileSync('npx', ['--no-install', 'husky'], {
+    stdio: 'inherit',
   })
 }
 
-execSync('npm run build', {
-  stdio: 'inherit'
+execFileSync(npmExecutable, ['run', 'build'], {
+  stdio: 'inherit',
 })
