@@ -49,29 +49,57 @@ interface TrustedInstallTarget extends NpmExecutionContext {
 }
 
 const DEFAULT_INSTALL_MAX_BUFFER = 10 * 1024 * 1024
-const UNSAFE_NPM_ENV_KEYS = [
-  'init_cwd',
-  'node_extra_ca_certs',
-  'node_options',
-  'node_path',
-  'node_tls_reject_unauthorized',
-  'npm_config_ca',
-  'npm_config_cafile',
-  'npm_config_cert',
-  'npm_config_min-release-age',
-  'npm_config_min_release_age',
-  'npm_config_node-options',
-  'npm_config_node_options',
-  'npm_config_ignore-scripts',
-  'npm_config_ignore_scripts',
-  'npm_config_key',
-  'npm_config_script-shell',
-  'npm_config_script_shell',
-  'npm_config_strict-ssl',
-  'npm_config_strict_ssl',
-  'npm_config_globalconfig',
-  'npm_config_location',
-  'npm_config_userconfig',
+const ALLOWED_NPM_ENV_KEYS = [
+  'appdata',
+  'ci',
+  'comspec',
+  'home',
+  'homedrive',
+  'homepath',
+  'http_proxy',
+  'https_proxy',
+  'lang',
+  'localappdata',
+  'node_auth_token',
+  'no_proxy',
+  'npm_token',
+  'path',
+  'pathext',
+  'systemroot',
+  'temp',
+  'tmp',
+  'tmpdir',
+  'userprofile',
+  'windir',
+]
+const ALLOWED_NPM_ENV_PREFIXES = ['lc_']
+const ALLOWED_NPM_CONFIG_ENV_KEYS = [
+  'npm_config_cache',
+  'npm_config_color',
+  'npm_config_fetch_retries',
+  'npm_config_fetch_retry_factor',
+  'npm_config_fetch_retry_maxtimeout',
+  'npm_config_fetch_retry_mintimeout',
+  'npm_config_fetch_timeout',
+  'npm_config_https_proxy',
+  'npm_config_loglevel',
+  'npm_config_maxsockets',
+  'npm_config_no_proxy',
+  'npm_config_noproxy',
+  'npm_config_prefix',
+  'npm_config_progress',
+  'npm_config_proxy',
+  'npm_config_registry',
+  'npm_config_unicode',
+  'npm_config_user_agent',
+]
+const ALLOWED_NPM_AUTH_CONFIG_SUFFIXES = [
+  '_auth',
+  '_authtoken',
+  '_password',
+  'always_auth',
+  'email',
+  'username',
 ]
 
 const defaultLogger: Logger = {
@@ -489,26 +517,61 @@ export class Updater {
   }
 
   private resolveNpmEnv(): Readonly<NodeJS.ProcessEnv> {
-    const env = Object.assign({}, process.env)
+    const env: NodeJS.ProcessEnv = {}
 
-    Object.keys(env).forEach((key) => {
-      if (isUnsafeNpmEnvironmentKey(key)) {
-        delete env[key]
+    Object.keys(process.env).forEach((key) => {
+      if (isAllowedNpmEnvironmentKey(key)) {
+        env[key] = process.env[key]
       }
     })
 
-    env.NO_UPDATE_NOTIFIER = env.NO_UPDATE_NOTIFIER || '1'
+    env.NO_UPDATE_NOTIFIER = '1'
     return Object.freeze(env)
   }
 }
 
-function isUnsafeNpmEnvironmentKey(key: string): boolean {
+function isAllowedNpmEnvironmentKey(key: string): boolean {
   const normalizedKey = key.toLowerCase()
 
   return (
-    normalizedKey.startsWith('npm_lifecycle_') ||
-    normalizedKey.startsWith('npm_package_') ||
-    UNSAFE_NPM_ENV_KEYS.includes(normalizedKey)
+    ALLOWED_NPM_ENV_KEYS.includes(normalizedKey) ||
+    ALLOWED_NPM_ENV_PREFIXES.some((prefix) =>
+      normalizedKey.startsWith(prefix),
+    ) ||
+    isAllowedNpmConfigEnvironmentKey(normalizedKey)
+  )
+}
+
+function isAllowedNpmConfigEnvironmentKey(normalizedKey: string): boolean {
+  const normalizedConfigEnvironmentKey = normalizedKey.replace(/-/g, '_')
+
+  if (ALLOWED_NPM_CONFIG_ENV_KEYS.includes(normalizedConfigEnvironmentKey)) {
+    return true
+  }
+
+  if (!normalizedKey.startsWith('npm_config_')) {
+    return false
+  }
+
+  const npmConfigKey = normalizedKey.slice('npm_config_'.length)
+  const normalizedNpmConfigKey = npmConfigKey.replace(/-/g, '_')
+
+  return (
+    isAllowedScopedRegistryConfig(npmConfigKey) ||
+    isAllowedRegistryScopedAuthConfig(normalizedNpmConfigKey)
+  )
+}
+
+function isAllowedScopedRegistryConfig(npmConfigKey: string): boolean {
+  return /^@[a-z0-9][a-z0-9._-]*:registry$/.test(npmConfigKey)
+}
+
+function isAllowedRegistryScopedAuthConfig(npmConfigKey: string): boolean {
+  return (
+    npmConfigKey.startsWith('//') &&
+    ALLOWED_NPM_AUTH_CONFIG_SUFFIXES.some((suffix) =>
+      npmConfigKey.endsWith(`:${suffix}`),
+    )
   )
 }
 
