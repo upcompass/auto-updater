@@ -33,8 +33,19 @@ interface InstallExecution {
   args: string[]
   command: string
   cwd: string
-  env: NodeJS.ProcessEnv
+  env: Readonly<NodeJS.ProcessEnv>
   file: string
+}
+
+interface NpmExecutionContext {
+  cwd: string
+  env: Readonly<NodeJS.ProcessEnv>
+  file: string
+  npmCliPath: string
+}
+
+interface TrustedInstallTarget extends NpmExecutionContext {
+  version: string
 }
 
 const DEFAULT_INSTALL_MAX_BUFFER = 10 * 1024 * 1024
@@ -72,7 +83,7 @@ const defaultLogger: Logger = {
 export class Updater {
   private eventEmitter: EventEmitter
   private options: NormalizedUpdaterOptions
-  private trustedInstallTargets: WeakMap<UpdateInfo, string>
+  private trustedInstallTargets: WeakMap<UpdateInfo, TrustedInstallTarget>
 
   constructor(options: UpdaterOptions) {
     this.eventEmitter = new EventEmitter()
@@ -93,7 +104,11 @@ export class Updater {
     this.emit('checking', this.options.pkg)
 
     try {
-      const metadata = this.fetchPackageMetadata(this.options.pkg.name)
+      const npmExecutionContext = this.createNpmExecutionContext()
+      const metadata = this.fetchPackageMetadata(
+        this.options.pkg.name,
+        npmExecutionContext,
+      )
       const update = this.resolveUpdate(metadata)
 
       if (!update) {
@@ -101,7 +116,8 @@ export class Updater {
         return undefined
       }
 
-      const minimumReleaseAgeMs = this.resolveMinimumReleaseAgeMs()
+      const minimumReleaseAgeMs =
+        this.resolveMinimumReleaseAgeMs(npmExecutionContext)
 
       if (this.isDeferredByAge(update, minimumReleaseAgeMs)) {
         this.emit('update-deferred-by-age', {
@@ -111,7 +127,11 @@ export class Updater {
         return undefined
       }
 
-      const trustedUpdate = this.attachInstallTarget(update, update.latest)
+      const trustedUpdate = this.attachInstallTarget(
+        update,
+        update.latest,
+        npmExecutionContext,
+      )
       Object.freeze(trustedUpdate)
       this.emit('update-available', trustedUpdate)
       return trustedUpdate
@@ -230,21 +250,21 @@ export class Updater {
   private buildInstallCommand(update: UpdateInfo): string {
     return this.formatInstallCommand(
       update,
-      this.resolveTrustedInstallTarget(update),
+      this.resolveTrustedInstallTarget(update).version,
     )
   }
 
   private buildInstallExecution(update: UpdateInfo): InstallExecution {
-    const version = this.resolveTrustedInstallTarget(update)
-    const command = this.formatInstallCommand(update, version)
-    const npmArgs = ['install', '-g', `${update.name}@${version}`]
+    const installTarget = this.resolveTrustedInstallTarget(update)
+    const command = this.formatInstallCommand(update, installTarget.version)
+    const npmArgs = ['install', '-g', `${update.name}@${installTarget.version}`]
 
     return {
-      args: [this.getNpmCliPath()].concat(npmArgs),
+      args: [installTarget.npmCliPath].concat(npmArgs),
       command,
-      cwd: this.resolveNpmCwd(),
-      env: this.resolveNpmEnv(),
-      file: process.execPath,
+      cwd: installTarget.cwd,
+      env: installTarget.env,
+      file: installTarget.file,
     }
   }
 
@@ -252,7 +272,9 @@ export class Updater {
     return `npm install -g ${update.name}@${version}`
   }
 
-  private resolveTrustedInstallTarget(update: UpdateInfo): string {
+  private resolveTrustedInstallTarget(
+    update: UpdateInfo,
+  ): TrustedInstallTarget {
     const installTarget = this.trustedInstallTargets.get(update)
 
     if (!installTarget) {
@@ -262,14 +284,17 @@ export class Updater {
     return installTarget
   }
 
-  private fetchPackageMetadata(packageName: string): PackageMetadata {
+  private fetchPackageMetadata(
+    packageName: string,
+    context: NpmExecutionContext,
+  ): PackageMetadata {
     const npmArgs = ['view', '--json', packageName, 'time', 'dist-tags']
 
-    return JSON.parse(this.readNpm(npmArgs))
+    return JSON.parse(this.readNpm(npmArgs, context))
   }
 
-  private resolveMinimumReleaseAgeMs(): number {
-    const npmMinimumReleaseAgeMs = this.readNpmMinReleaseAgeMs()
+  private resolveMinimumReleaseAgeMs(context: NpmExecutionContext): number {
+    const npmMinimumReleaseAgeMs = this.readNpmMinReleaseAgeMs(context)
 
     if (typeof npmMinimumReleaseAgeMs !== 'number') {
       return this.options.minimumReleaseAgeMs
@@ -278,23 +303,21 @@ export class Updater {
     return Math.max(this.options.minimumReleaseAgeMs, npmMinimumReleaseAgeMs)
   }
 
-  private readNpmMinReleaseAgeMs(): number | undefined {
+  private readNpmMinReleaseAgeMs(
+    context: NpmExecutionContext,
+  ): number | undefined {
     const npmArgs = ['config', 'get', 'min-release-age']
 
-    return parseNpmMinReleaseAge(this.readNpm(npmArgs).trim())
+    return parseNpmMinReleaseAge(this.readNpm(npmArgs, context).trim())
   }
 
-  private readNpm(npmArgs: string[]): string {
-    return execFileSync(
-      process.execPath,
-      [this.getNpmCliPath()].concat(npmArgs),
-      {
-        cwd: this.resolveNpmCwd(),
-        encoding: 'utf8',
-        env: this.resolveNpmEnv(),
-        maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
-      },
-    )
+  private readNpm(npmArgs: string[], context: NpmExecutionContext): string {
+    return execFileSync(context.file, [context.npmCliPath].concat(npmArgs), {
+      cwd: context.cwd,
+      encoding: 'utf8',
+      env: context.env,
+      maxBuffer: DEFAULT_INSTALL_MAX_BUFFER,
+    })
   }
 
   private resolveUpdate(metadata: PackageMetadata): UpdateInfo | undefined {
@@ -363,8 +386,18 @@ export class Updater {
     return update.ageMs < minimumReleaseAgeMs
   }
 
-  private attachInstallTarget(update: UpdateInfo, version: string): UpdateInfo {
-    this.trustedInstallTargets.set(update, version)
+  private attachInstallTarget(
+    update: UpdateInfo,
+    version: string,
+    context: NpmExecutionContext,
+  ): UpdateInfo {
+    this.trustedInstallTargets.set(update, {
+      cwd: context.cwd,
+      env: context.env,
+      file: context.file,
+      npmCliPath: context.npmCliPath,
+      version,
+    })
     return update
   }
 
@@ -446,7 +479,16 @@ export class Updater {
     return this.options.cwd
   }
 
-  private resolveNpmEnv(): NodeJS.ProcessEnv {
+  private createNpmExecutionContext(): NpmExecutionContext {
+    return {
+      cwd: this.resolveNpmCwd(),
+      env: this.resolveNpmEnv(),
+      file: process.execPath,
+      npmCliPath: this.getNpmCliPath(),
+    }
+  }
+
+  private resolveNpmEnv(): Readonly<NodeJS.ProcessEnv> {
     const env = Object.assign({}, process.env)
 
     Object.keys(env).forEach((key) => {
@@ -456,7 +498,7 @@ export class Updater {
     })
 
     env.NO_UPDATE_NOTIFIER = env.NO_UPDATE_NOTIFIER || '1'
-    return env
+    return Object.freeze(env)
   }
 }
 
@@ -477,7 +519,12 @@ function normalizeUpdaterOptions(
     throw new Error('options.pkg.name and options.pkg.version are required')
   }
 
-  assertValidPackageName(options.pkg.name, 'options.pkg.name')
+  const pkg = {
+    name: options.pkg.name,
+    version: options.pkg.version,
+  }
+
+  assertValidPackageName(pkg.name, 'options.pkg.name')
 
   return Object.assign({}, options, {
     autoInstall: options.autoInstall === true,
@@ -486,6 +533,7 @@ function normalizeUpdaterOptions(
     minimumReleaseAgeMs: normalizeMinimumReleaseAgeMs(
       options.minimumReleaseAgeMs,
     ),
+    pkg,
     shouldNotify: options.shouldNotify !== false,
   })
 }

@@ -323,6 +323,98 @@ describe('Updater', () => {
     })
   })
 
+  it('snapshots package metadata at construction time', () => {
+    const pkg = {
+      name: 'acme-cli',
+      version: '1.0.0',
+    }
+    const { Updater, execFileSyncMock } = loadUpdater({
+      npmViewBody: metadata('1.1.0', '2026-05-01T00:00:00.000Z'),
+    })
+    const updater = new Updater({ pkg })
+
+    pkg.name = '--registry=https://evil.test/acme-cli'
+    pkg.version = '0.0.1'
+
+    return updater.check().then((result) => {
+      expect(execFileSyncMock).toHaveBeenCalledWith(
+        process.execPath,
+        [npmCliPath, 'view', '--json', 'acme-cli', 'time', 'dist-tags'],
+        expect.any(Object),
+      )
+      expect(result).toEqual(
+        expect.objectContaining({
+          current: '1.0.0',
+          latest: '1.1.0',
+          name: 'acme-cli',
+        }),
+      )
+    })
+  })
+
+  it('installs with the npm execution context used for the trusted check', () => {
+    const originalEnv = {
+      npm_config_registry: process.env.npm_config_registry,
+    }
+    const checkedRegistry = 'https://registry.checked.test/'
+    const changedRegistry = 'https://registry.changed.test/'
+
+    process.env.npm_config_registry = checkedRegistry
+
+    const { Updater, execFileMock, execFileSyncMock } = loadUpdater({
+      npmViewBody: metadata('1.1.0', '2026-05-01T00:00:00.000Z'),
+      stdout: 'installed',
+    })
+    const updater = new Updater({
+      autoInstall: true,
+      pkg: {
+        name: 'acme-cli',
+        version: '1.0.0',
+      },
+    })
+
+    updater.on('update-available', () => {
+      process.env.npm_config_registry = changedRegistry
+    })
+
+    return updater.run().then(
+      () => {
+        try {
+          const checkedEnv = execFileSyncMock.mock.calls[0][2].env
+          const installEnv = execFileMock.mock.calls[0][2].env
+
+          expect(Object.isFrozen(checkedEnv)).toBe(true)
+          expect(installEnv).toBe(checkedEnv)
+          expect(execFileSyncMock).toHaveBeenCalledWith(
+            process.execPath,
+            [npmCliPath, 'view', '--json', 'acme-cli', 'time', 'dist-tags'],
+            expect.objectContaining({
+              env: expect.objectContaining({
+                npm_config_registry: checkedRegistry,
+              }),
+            }),
+          )
+          expect(execFileMock).toHaveBeenCalledWith(
+            process.execPath,
+            [npmCliPath, 'install', '-g', 'acme-cli@1.1.0'],
+            expect.objectContaining({
+              env: expect.objectContaining({
+                npm_config_registry: checkedRegistry,
+              }),
+            }),
+            expect.any(Function),
+          )
+        } finally {
+          restoreEnv(originalEnv)
+        }
+      },
+      (error) => {
+        restoreEnv(originalEnv)
+        throw error
+      },
+    )
+  })
+
   it('uses the stricter of npm min-release-age and updater release-age options', () => {
     const realDateNow = Date.now
     const { Updater, execFileMock } = loadUpdater({
