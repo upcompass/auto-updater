@@ -15,6 +15,9 @@
     "README.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "homepage": "https://github.com/upcompass/auto-updater",
   "engines": {
     "node": ">=18"

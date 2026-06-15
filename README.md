@@ -195,3 +195,4 @@ Set `SMOKE_TEST_KEEP_TEMP=1` if you want to keep the temporary files for debuggi
 - `npm run publish:prepare` runs the release checks and refreshes `npm-shrinkwrap.json`
 - `npm run publish:dry-run` exercises the actual npm publish lifecycle without uploading anything
 - `npm run publish:package` publishes the package and automatically refreshes shrinkwrap through `prepublishOnly`
+- GitHub Releases publish to npm through the `Publish to npm` workflow using npm trusted publishing. On npmjs.com, add a trusted publisher for package `@upcompass/auto-updater` with GitHub repository `upcompass/auto-updater` and workflow `.github/workflows/npm-publish.yml`.
