@@ -1,6 +1,6 @@
 {
   "name": "@upcompass/auto-updater",
-  "version": "0.0.1-test-4",
+  "version": "0.0.1-test-5",
   "description": "Host-aware self-updater for Node.js CLIs and other self-updating programs",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
