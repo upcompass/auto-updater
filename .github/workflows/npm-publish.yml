@@ -29,6 +29,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve npm dist-tag
+        run: |
+          node -e "const pkg = require('./package.json'); if (pkg.version.includes('-')) { console.log('NPM_PUBLISH_TAG=next') }" >> "$GITHUB_ENV"
+
       - name: Validate release tag
         if: github.event_name == 'release'
         run: |
@@ -44,11 +48,16 @@ jobs:
         run: npm run smoke:test-local
 
       - name: Dry-run publish
-        run: npm run publish:dry-run
+        run: |
+          if [ -n "$NPM_PUBLISH_TAG" ]; then
+            npm run publish:dry-run -- --tag "$NPM_PUBLISH_TAG"
+          else
+            npm run publish:dry-run
+          fi
 
       - name: Publish prerelease
         if: github.event_name == 'release' && github.event.release.prerelease
-        run: npm run publish:package -- --tag next --provenance
+        run: npm run publish:package -- --tag "$NPM_PUBLISH_TAG" --provenance
 
       - name: Publish release
         if: github.event_name == 'release' && !github.event.release.prerelease
