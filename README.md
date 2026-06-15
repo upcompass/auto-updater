@@ -195,6 +195,6 @@ Set `SMOKE_TEST_KEEP_TEMP=1` if you want to keep the temporary files for debuggi
 - `npm run publish:prepare` runs the release checks and refreshes `npm-shrinkwrap.json`
 - `npm run publish:dry-run` exercises the actual npm publish lifecycle without uploading anything
 - `npm run publish:package` publishes the package and automatically refreshes shrinkwrap through `prepublishOnly`
-- Prerelease versions must publish with a dist-tag, for example `npm run publish:package -- --tag next`
-- npm provenance requires a public GitHub source repository; this private repository uses trusted publishing without provenance.
+- Stable GitHub Releases must target `main` and publish to npm with the `latest` dist-tag and provenance.
+- Prerelease GitHub Releases must target `next` and publish to npm with the `next` dist-tag and provenance.
 - GitHub Releases publish to npm through the `Publish to npm` workflow using npm trusted publishing. On npmjs.com, add a trusted publisher for package `@upcompass/auto-updater` with GitHub repository `upcompass/auto-updater` and workflow filename `npm-publish.yml`.

@@ -39,12 +39,16 @@ jobs:
 
       - name: Resolve npm dist-tag
         run: |
-          node -e "const pkg = require('./package.json'); if (pkg.version.includes('-')) { console.log('NPM_PUBLISH_TAG=next') }" >> "$GITHUB_ENV"
+          if [ "${{ github.event.release.prerelease }}" = "true" ]; then
+            echo "NPM_PUBLISH_TAG=next" >> "$GITHUB_ENV"
+          else
+            echo "NPM_PUBLISH_TAG=latest" >> "$GITHUB_ENV"
+          fi
 
       - name: Validate release tag
         if: github.event_name == 'release'
         run: |
-          node -e "const pkg = require('./package.json'); const tag = process.env.GITHUB_REF_NAME.replace(/^v/, ''); if (tag !== pkg.version) { console.error(`Release tag ${process.env.GITHUB_REF_NAME} does not match package.json version ${pkg.version}`); process.exit(1) }"
+          node -e "const fs = require('fs'); const pkg = require('./package.json'); const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')); const tag = process.env.GITHUB_REF_NAME.replace(/^v/, ''); const target = event.release.target_commitish; const prerelease = event.release.prerelease; if (tag !== pkg.version) { console.error(`Release tag ${process.env.GITHUB_REF_NAME} does not match package.json version ${pkg.version}`); process.exit(1) } if (prerelease && target !== 'next') { console.error(`Prereleases must target next, got ${target}`); process.exit(1) } if (!prerelease && target !== 'main') { console.error(`Stable releases must target main, got ${target}`); process.exit(1) } if (prerelease !== pkg.version.includes('-')) { console.error(`GitHub prerelease flag does not match package.json version ${pkg.version}`); process.exit(1) }"
 
       - name: Prepare package
         run: npm run publish:prepare
@@ -56,17 +60,8 @@ jobs:
         run: npm run smoke:test-local
 
       - name: Dry-run publish
-        run: |
-          if [ -n "$NPM_PUBLISH_TAG" ]; then
-            npm run publish:dry-run -- --tag "$NPM_PUBLISH_TAG"
-          else
-            npm run publish:dry-run
-          fi
+        run: npm run publish:dry-run -- --tag "$NPM_PUBLISH_TAG"
 
-      - name: Publish prerelease
-        if: github.event_name == 'release' && github.event.release.prerelease
-        run: npm run publish:package -- --tag "$NPM_PUBLISH_TAG"
-
-      - name: Publish release
-        if: github.event_name == 'release' && !github.event.release.prerelease
-        run: npm run publish:package
+      - name: Publish
+        if: github.event_name == 'release'
+        run: npm run publish:package -- --tag "$NPM_PUBLISH_TAG" --provenance
